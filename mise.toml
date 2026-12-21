@@ -1,0 +1,30 @@
+min_version = "2026.12.8"
+
+[tools]
+python = "3.13.18"
+uv = "0.14.0"
+
+[env]
+UV_PYTHON_DOWNLOADS = "never"
+UV_PYTHON_PREFERENCE = "only-system"
+
+[hooks]
+postinstall = "uv sync --project taste-map"
+
+[tasks."taste-map:build"]
+description = "Train the artist recommender on data/lastfm and write the map's data files"
+dir = "taste-map"
+sources = ["pipeline/**/*.py", "uv.lock", "../data/lastfm/*.csv"]
+outputs = ["site/artists.json", "site/model.json"]
+run = "uv run python -m pipeline.build"
+
+[tasks."taste-map:evaluate"]
+description = "Recall@20 for held-out listeners, against recommending what is popular"
+dir = "taste-map"
+run = "uv run python -m pipeline.evaluate"
+
+[tasks."taste-map:serve"]
+description = "Serve the map at http://localhost:8765"
+depends = ["taste-map:build"]
+dir = "taste-map"
+run = "uv run python -m http.server 8765 --directory site"
