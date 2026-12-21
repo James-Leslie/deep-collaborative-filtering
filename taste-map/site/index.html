@@ -1,0 +1,834 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Music taste map</title>
+<meta name="claude:search" content="An interactive 2D and 3D map of 4,614 music artists, placed by a collaborative filtering model trained on Last.fm listening data. Pick artists you like and the map lights up with matching artists, ranked in a list you can push towards obscure names. A dark star-chart style scatter plot with search, genre filters and Last.fm links. Also called an artist embedding explorer or music recommender map.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600&family=Syne:wght@600;700;800&display=swap" rel="stylesheet">
+<style>
+:root {
+  /* Layout: one-screen app. A star chart of artists fills the left; picks and recommendations sit in a 380px column on the right. */
+  color-scheme: dark;
+  --ink: #10131f;
+  --panel: #171b2b;
+  --raise: #212740;
+  --line: #2e3454;
+  --text: #eceaf2;
+  --muted: #9da0b8;
+  --gold: #f2b544;
+  --gold-ink: #1b1608;
+  --display: "Syne", "Avenir Next", "Segoe UI", sans-serif;
+  --body: "Schibsted Grotesk", "Helvetica Neue", Arial, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--ink); color: var(--text); font: 400 14px/1.45 var(--body); }
+button, input, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+a { color: var(--gold); }
+
+.app { display: grid; grid-template-columns: minmax(0, 1fr) 380px; height: 100%; }
+.map { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+.map canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+.map canvas.dragging { cursor: grabbing; }
+
+.overlay { position: absolute; display: flex; gap: 8px; flex-wrap: wrap; pointer-events: none; }
+.overlay > * { pointer-events: auto; }
+.top-left { top: 14px; left: 16px; right: 16px; align-items: center; }
+.bottom-right { right: 16px; bottom: 14px; flex-direction: column; align-items: flex-end; }
+.bottom-left { left: 16px; bottom: 14px; max-width: min(340px, calc(100% - 32px)); }
+
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); padding: 2px; }
+.seg button { border: 0; background: transparent; border-radius: 999px; padding: 4px 14px; font-weight: 600; color: var(--muted); }
+.seg button[aria-pressed="true"] { background: var(--gold); color: var(--gold-ink); }
+.chip { border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 4px 11px; color: var(--muted); font-size: 12.5px; }
+.chip:hover { color: var(--text); border-color: var(--muted); }
+.chip[aria-pressed="true"] { background: var(--text); color: var(--ink); border-color: var(--text); font-weight: 600; }
+.zoom { display: inline-flex; gap: 4px; }
+.zoom button { width: 30px; height: 30px; border: 1px solid var(--line); background: var(--panel); border-radius: 8px; color: var(--text); font-weight: 600; }
+.zoom button.wide { width: auto; padding: 0 10px; font-weight: 500; font-size: 12.5px; }
+
+.legend { background: color-mix(in srgb, var(--panel) 88%, transparent); border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; font-size: 12px; color: var(--muted); display: grid; gap: 6px; }
+.legend .row { display: flex; align-items: center; gap: 8px; }
+.legend .ramp { width: 96px; height: 8px; border-radius: 4px; }
+.legend .dots { display: inline-flex; align-items: center; gap: 5px; width: 96px; }
+.legend .dots i { display: block; border-radius: 50%; background: var(--muted); }
+.legend .ring { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--text); margin: 0 42px; }
+
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; display: grid; gap: 8px; }
+.card h2 { font: 700 19px/1.15 var(--display); margin: 0; text-wrap: balance; }
+.card .meta, .rec .meta, .hint { color: var(--muted); font-size: 12.5px; }
+.card .acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.card .near { display: flex; flex-wrap: wrap; gap: 5px; }
+.card .close { position: absolute; top: 8px; right: 10px; border: 0; background: transparent; color: var(--muted); font-size: 18px; line-height: 1; padding: 4px; }
+.card { position: relative; }
+.btn { border: 1px solid var(--line); background: var(--raise); border-radius: 8px; padding: 4px 10px; font-size: 12.5px; font-weight: 500; }
+.btn:hover { border-color: var(--muted); }
+.btn.primary { background: var(--gold); border-color: var(--gold); color: var(--gold-ink); font-weight: 600; }
+.link { font-size: 12.5px; white-space: nowrap; }
+
+.tip { position: absolute; pointer-events: none; background: var(--text); color: var(--ink); border-radius: 8px; padding: 6px 9px; font-size: 12.5px; line-height: 1.3; max-width: 240px; z-index: 3; }
+.tip b { font-weight: 600; display: block; }
+.tip span { opacity: .72; }
+
+.panel { background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; padding: 22px 20px 28px; display: flex; flex-direction: column; gap: 20px; min-height: 0; }
+.panel h1 { font: 800 30px/1 var(--display); letter-spacing: -0.01em; margin: 0 0 8px; text-wrap: balance; }
+.panel h1 em { font-style: normal; color: var(--gold); }
+.panel .lede { margin: 0; color: var(--muted); max-width: 44ch; }
+.panel h3 { font: 700 12px/1 var(--display); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.panel h3 button { font: 500 12px var(--body); letter-spacing: 0; text-transform: none; border: 0; background: transparent; color: var(--gold); padding: 0; }
+section { display: grid; gap: 8px; }
+
+.search { position: relative; }
+.search input, textarea { width: 100%; background: var(--ink); border: 1px solid var(--line); border-radius: 9px; padding: 9px 11px; }
+.search input::placeholder, textarea::placeholder { color: var(--muted); }
+.suggest { position: absolute; z-index: 5; left: 0; right: 0; top: calc(100% + 4px); margin: 0; padding: 4px; list-style: none; background: var(--raise); border: 1px solid var(--line); border-radius: 9px; }
+.suggest li { padding: 6px 8px; border-radius: 6px; display: flex; justify-content: space-between; gap: 10px; cursor: pointer; }
+.suggest li[aria-selected="true"], .suggest li:hover { background: var(--line); }
+.suggest small { color: var(--muted); white-space: nowrap; }
+.picks { display: flex; flex-wrap: wrap; gap: 6px; }
+.pick { display: inline-flex; align-items: center; border: 1px solid var(--text); border-radius: 999px; overflow: hidden; }
+.pick button { border: 0; background: transparent; padding: 3px 4px 3px 10px; font-size: 12.5px; }
+.pick button.x { padding: 3px 9px 3px 4px; color: var(--muted); }
+.pick button.x:hover { color: var(--text); }
+details summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
+details[open] { display: grid; gap: 8px; }
+textarea { min-height: 76px; resize: vertical; }
+.note { font-size: 12.5px; color: var(--muted); margin: 0; }
+.note b { color: var(--gold); font-weight: 600; }
+
+.slider { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; font-size: 12.5px; color: var(--muted); }
+input[type="range"] { width: 100%; accent-color: var(--gold); }
+
+.recs { list-style: none; margin: 0; padding: 0; display: grid; }
+.rec { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 2px 6px; padding: 9px 0; border-top: 1px solid var(--line); }
+.rec .rank { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12.5px; padding-top: 2px; }
+.rec .name { border: 0; background: transparent; padding: 0; text-align: left; font-weight: 600; font-size: 14.5px; overflow-wrap: anywhere; }
+.rec .name:hover { color: var(--gold); }
+.rec .meta, .rec .acts { grid-column: 2; }
+.rec .acts { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
+.empty { color: var(--muted); border: 1px dashed var(--line); border-radius: 10px; padding: 14px; }
+.source { font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 14px; margin: 0; }
+
+@media (max-width: 820px) {
+  html, body { height: auto; }
+  .app { display: block; height: auto; }
+  .map { height: 64vh; min-height: 380px; }
+  .panel { border-left: 0; border-top: 1px solid var(--line); overflow: visible; }
+  .legend { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="map" id="map">
+    <canvas id="canvas" tabindex="0" aria-label="Map of artists. Drag to move, scroll to zoom, click a point to select an artist."></canvas>
+    <div class="overlay top-left">
+      <div class="seg" role="group" aria-label="Projection">
+        <button id="mode-2d" type="button" aria-pressed="true">2D</button>
+        <button id="mode-3d" type="button" aria-pressed="false">3D</button>
+      </div>
+      <div id="genres" class="overlay" style="position:static" role="group" aria-label="Show one genre"></div>
+    </div>
+    <div class="overlay bottom-left" id="card-slot"></div>
+    <div class="overlay bottom-right">
+      <div class="legend" aria-hidden="true">
+        <div class="row"><span class="ramp" id="ramp"></span><span id="ramp-label">Match to your picks, low to high</span></div>
+        <div class="row"><span class="dots"><i style="width:3px;height:3px"></i><i style="width:6px;height:6px"></i><i style="width:10px;height:10px"></i><i style="width:14px;height:14px"></i></span><span>Listeners, few to many</span></div>
+        <div class="row"><span class="ring"></span><span>One of your picks</span></div>
+      </div>
+      <div class="zoom">
+        <button type="button" class="wide" id="zoom-reset">Reset view</button>
+        <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+        <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+      </div>
+    </div>
+    <div class="tip" id="tip" hidden></div>
+  </div>
+
+  <aside class="panel">
+    <header>
+      <h1>Music <em>taste</em> map</h1>
+      <p class="lede" id="lede">Artists sit close together when the same people listen to them. Pick a few you love and the map lights up with what to try next.</p>
+    </header>
+
+    <section aria-labelledby="picks-h">
+      <h3 id="picks-h"><span>Your artists</span><button type="button" id="clear">Clear all</button></h3>
+      <div class="search">
+        <input id="search" type="search" autocomplete="off" placeholder="Add an artist you like" role="combobox" aria-expanded="false" aria-controls="suggest" aria-autocomplete="list">
+        <ul class="suggest" id="suggest" role="listbox" hidden></ul>
+      </div>
+      <p class="note" id="example-note" hidden><b>Example picks.</b> Add your first artist to replace them.</p>
+      <div class="picks" id="picks"></div>
+      <details>
+        <summary>Paste a list of artists</summary>
+        <textarea id="paste" placeholder="One per line, or separated by commas. Try your top artists from Spotify or Last.fm."></textarea>
+        <div><button type="button" class="btn" id="paste-add">Add the ones on the map</button></div>
+        <p class="note" id="paste-result" role="status"></p>
+      </details>
+    </section>
+
+    <section aria-labelledby="recs-h">
+      <h3 id="recs-h"><span>Try next</span></h3>
+      <label class="slider" for="obscure"><span>Familiar</span><input id="obscure" type="range" min="0" max="100" step="5" value="40"><span>Obscure</span></label>
+      <ol class="recs" id="recs"></ol>
+    </section>
+
+    <p class="source" id="source"></p>
+  </aside>
+</div>
+
+<script>
+const STORE_KEY = "taste-map-v1";
+const EXAMPLE_PICKS = ["Portishead", "Boards of Canada", "Burial", "Massive Attack", "Björk", "Radiohead"];
+const REC_COUNT = 40;
+const LABELLED_RECS = 12;
+const BUCKETS = 24;
+const CAMERA_DISTANCE = 3.2;
+const HOME = { cx: 0, cy: 0, zoom: 1.12, yaw: 0.5, pitch: -0.25 };
+const ANCHOR_CELLS = 12;
+
+const state = { likes: [], heard: [], obscure: 40, mode: "2d", example: true };
+const view = { cam: { ...HOME, m: 0 }, anim: null, genre: null, selected: -1, hover: -1, dirty: true };
+let artists = [], model = null, N = 0, F = 0;
+let Y, unit, gram, popularityZ, byListeners, bySlug, byName, genreAnchors;
+let intensity, bucketOf, recs = [], rankOf, likedSet = new Set(), heardSet = new Set();
+
+const $ = (id) => document.getElementById(id);
+const canvas = $("canvas"), ctx = canvas.getContext("2d"), mapEl = $("map"), tip = $("tip");
+const fold = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+const count = (n) => n.toLocaleString("en-NZ");
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+function oklch(L, C, h) {
+  const a = C * Math.cos(h * Math.PI / 180), b = C * Math.sin(h * Math.PI / 180);
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (L - 0.0894841775 * a - 1.2914855480 * b) ** 3;
+  const linear = [
+    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+  ];
+  return "#" + linear.map((v) => {
+    v = Math.min(1, Math.max(0, v));
+    v = v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055;
+    return Math.round(v * 255).toString(16).padStart(2, "0");
+  }).join("");
+}
+const matchColour = (t) => oklch(0.45 + 0.47 * t, t < 0.8 ? 0.03 + 0.125 * t : 0.13 - 0.2 * (t - 0.8), 80);
+const RAMP = Array.from({ length: BUCKETS }, (_, b) => matchColour(b / (BUCKETS - 1)));
+
+function prepare() {
+  N = artists.length;
+  F = artists[0].f.length;
+  Y = new Float32Array(N * F);
+  unit = new Float32Array(N * F);
+  artists.forEach((artist, i) => {
+    let norm = 0;
+    for (let k = 0; k < F; k++) {
+      const v = artist.f[k] / model.factorScale;
+      Y[i * F + k] = v;
+      norm += v * v;
+    }
+    norm = Math.sqrt(norm) || 1;
+    for (let k = 0; k < F; k++) unit[i * F + k] = Y[i * F + k] / norm;
+    artist.key = fold(artist.n);
+  });
+  gram = new Float64Array(F * F);
+  for (let i = 0; i < N; i++) {
+    for (let a = 0; a < F; a++) {
+      const ya = Y[i * F + a];
+      for (let b = 0; b < F; b++) gram[a * F + b] += ya * Y[i * F + b];
+    }
+  }
+  for (let a = 0; a < F; a++) gram[a * F + a] += model.lambda;
+
+  const logs = artists.map((artist) => Math.log(artist.l));
+  const mean = logs.reduce((s, v) => s + v, 0) / N;
+  const sd = Math.sqrt(logs.reduce((s, v) => s + (v - mean) ** 2, 0) / N);
+  popularityZ = Float32Array.from(logs, (v) => (v - mean) / sd);
+
+  byListeners = artists.map((_, i) => i).sort((a, b) => artists[b].l - artists[a].l);
+  bySlug = new Map(artists.map((artist, i) => [artist.s, i]));
+  byName = new Map();
+  byListeners.forEach((i) => {
+    const key = artists[i].key;
+    if (!byName.has(key)) byName.set(key, i);
+    const bare = key.replace(/^the /, "");
+    if (!byName.has(bare)) byName.set(bare, i);
+  });
+
+  const cell = (v) => Math.min(ANCHOR_CELLS - 1, Math.floor((v + 1) / 2 * ANCHOR_CELLS));
+  const cellOf = (artist) => cell(artist.a[0]) * ANCHOR_CELLS + cell(artist.a[1]);
+  const crowd = new Map();
+  for (const artist of artists) crowd.set(cellOf(artist), (crowd.get(cellOf(artist)) || 0) + 1);
+  genreAnchors = model.genres.map((_, g) => {
+    const cells = new Map();
+    for (const artist of artists) {
+      if (artist.g !== g) continue;
+      if (!cells.has(cellOf(artist))) cells.set(cellOf(artist), []);
+      cells.get(cellOf(artist)).push(artist);
+    }
+    let home = [], homeScore = 0;
+    for (const [where, members] of cells) {
+      const score = members.length ** 2 / crowd.get(where);
+      if (score > homeScore) { homeScore = score; home = members; }
+    }
+    const mean = (pick) => home.reduce((sum, artist) => sum + pick(artist), 0) / home.length;
+    return { a: [mean((x) => x.a[0]), mean((x) => x.a[1])], b: [0, 1, 2].map((d) => mean((x) => x.b[d])) };
+  });
+  intensity = new Float32Array(N);
+  bucketOf = new Uint8Array(N);
+  rankOf = new Int32Array(N);
+}
+
+function solve(A, b) {
+  const n = b.length, M = Float64Array.from(A), x = Float64Array.from(b);
+  for (let col = 0; col < n; col++) {
+    let pivot = col;
+    for (let r = col + 1; r < n; r++) if (Math.abs(M[r * n + col]) > Math.abs(M[pivot * n + col])) pivot = r;
+    if (pivot !== col) {
+      for (let c = 0; c < n; c++) [M[col * n + c], M[pivot * n + c]] = [M[pivot * n + c], M[col * n + c]];
+      [x[col], x[pivot]] = [x[pivot], x[col]];
+    }
+    for (let r = col + 1; r < n; r++) {
+      const factor = M[r * n + col] / M[col * n + col];
+      if (!factor) continue;
+      for (let c = col; c < n; c++) M[r * n + c] -= factor * M[col * n + c];
+      x[r] -= factor * x[col];
+    }
+  }
+  for (let r = n - 1; r >= 0; r--) {
+    for (let c = r + 1; c < n; c++) x[r] -= M[r * n + c] * x[c];
+    x[r] /= M[r * n + r];
+  }
+  return x;
+}
+
+function listenerVector(liked) {
+  const A = Float64Array.from(gram), b = new Float64Array(F);
+  for (const i of liked) {
+    for (let a = 0; a < F; a++) {
+      const ya = Y[i * F + a];
+      b[a] += (1 + model.alpha) * ya;
+      for (let c = 0; c < F; c++) A[a * F + c] += model.alpha * ya * Y[i * F + c];
+    }
+  }
+  return solve(A, b);
+}
+
+const cosine = (i, j) => {
+  let s = 0;
+  for (let k = 0; k < F; k++) s += unit[i * F + k] * unit[j * F + k];
+  return s;
+};
+
+function nearest(i, howMany) {
+  const scored = [];
+  for (let j = 0; j < N; j++) if (j !== i) scored.push([cosine(i, j), j]);
+  return scored.sort((a, b) => b[0] - a[0]).slice(0, howMany).map((pair) => pair[1]);
+}
+
+function rescore() {
+  likedSet = new Set(state.likes.map((slug) => bySlug.get(slug)).filter((i) => i !== undefined));
+  heardSet = new Set(state.heard.map((slug) => bySlug.get(slug)).filter((i) => i !== undefined));
+  recs = [];
+  rankOf.fill(-1);
+  if (!likedSet.size) {
+    intensity.fill(0.3);
+    bucketOf.fill(Math.round(0.3 * (BUCKETS - 1)));
+    return;
+  }
+  const liked = [...likedSet], x = listenerVector(liked), score = new Float32Array(N);
+  let mean = 0;
+  for (let i = 0; i < N; i++) {
+    let s = 0;
+    for (let k = 0; k < F; k++) s += Y[i * F + k] * x[k];
+    score[i] = s;
+    mean += s / N;
+  }
+  let sd = 0;
+  for (let i = 0; i < N; i++) sd += (score[i] - mean) ** 2 / N;
+  sd = Math.sqrt(sd);
+  const pull = (state.obscure / 100) * 1.3 * sd;
+  for (let i = 0; i < N; i++) score[i] -= pull * popularityZ[i];
+
+  const order = Array.from({ length: N }, (_, i) => i).sort((a, b) => score[b] - score[a]);
+  order.forEach((i, position) => {
+    intensity[i] = likedSet.has(i) ? 1 : (1 - position / N) ** 3;
+    bucketOf[i] = Math.round(intensity[i] * (BUCKETS - 1));
+  });
+  recs = order.filter((i) => !likedSet.has(i) && !heardSet.has(i)).slice(0, REC_COUNT).map((i, position) => {
+    rankOf[i] = position;
+    let because = liked[0], best = -2;
+    for (const j of liked) {
+      const c = cosine(i, j);
+      if (c > best) { best = c; because = j; }
+    }
+    return { i, because };
+  });
+}
+
+function save() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch {}
+}
+
+function setLiked(i, liked) {
+  const slug = artists[i].s;
+  if (liked && state.example) { state.likes = []; state.example = false; }
+  state.likes = state.likes.filter((s) => s !== slug);
+  state.heard = state.heard.filter((s) => s !== slug);
+  if (liked) state.likes.push(slug);
+  refresh();
+}
+
+function markHeard(i) {
+  state.heard = [...state.heard.filter((s) => s !== artists[i].s), artists[i].s];
+  refresh();
+}
+
+function refresh() {
+  save();
+  rescore();
+  renderPicks();
+  renderRecs();
+  renderCard();
+  view.dirty = true;
+}
+
+function el(tag, props = {}, children = []) {
+  const node = Object.assign(document.createElement(tag), props);
+  for (const child of [].concat(children)) node.append(child);
+  return node;
+}
+
+const lastfmLink = (artist) => el("a", { className: "link", href: `https://www.last.fm/music/${artist.s}`, target: "_blank", rel: "noopener", textContent: "Listen on Last.fm" });
+const listenersText = (artist) => `${count(artist.l)} of ${count(model.users)} listeners`;
+
+function renderPicks() {
+  $("example-note").hidden = !(state.example && likedSet.size);
+  $("clear").hidden = !likedSet.size;
+  $("picks").replaceChildren(...[...likedSet].map((i) => el("span", { className: "pick" }, [
+    el("button", { type: "button", textContent: artists[i].n, title: "Show on the map", onclick: () => select(i, true) }),
+    el("button", { type: "button", className: "x", textContent: "×", ariaLabel: `Remove ${artists[i].n}`, onclick: () => setLiked(i, false) }),
+  ])));
+}
+
+function renderRecs() {
+  const list = $("recs");
+  if (!likedSet.size) {
+    list.replaceChildren(el("li", { className: "empty", textContent: "Add an artist you like above. Recommendations appear here and light up on the map." }));
+    return;
+  }
+  list.replaceChildren(...recs.map(({ i, because }, position) => {
+    const artist = artists[i];
+    const meta = [artist.t.slice(0, 2).join(", "), listenersText(artist), `near ${artists[because].n}`].filter(Boolean).join(" · ");
+    return el("li", { className: "rec" }, [
+      el("span", { className: "rank", textContent: position + 1 }),
+      el("button", { type: "button", className: "name", textContent: artist.n, title: "Show on the map", onclick: () => select(i, true) }),
+      el("div", { className: "meta", textContent: meta }),
+      el("div", { className: "acts" }, [
+        el("button", { type: "button", className: "btn", textContent: "Like", onclick: () => setLiked(i, true) }),
+        el("button", { type: "button", className: "btn", textContent: "Heard it", title: "Drop from this list without liking", onclick: () => markHeard(i) }),
+        lastfmLink(artist),
+      ]),
+    ]);
+  }));
+}
+
+function renderCard() {
+  const slot = $("card-slot");
+  if (view.selected < 0) { slot.replaceChildren(); return; }
+  const i = view.selected, artist = artists[i], liked = likedSet.has(i);
+  const genre = model.genres[artist.g];
+  const facts = [genre, artist.t.join(", ")].filter(Boolean).join(" · ");
+  const match = likedSet.size && !liked && rankOf[i] >= 0 ? `Number ${rankOf[i] + 1} in your list. ` : "";
+  slot.replaceChildren(el("div", { className: "card" }, [
+    el("button", { type: "button", className: "close", textContent: "×", ariaLabel: "Close", onclick: () => select(-1) }),
+    el("h2", { textContent: artist.n }),
+    el("div", { className: "meta", textContent: facts }),
+    el("div", { className: "meta", textContent: `${match}${listenersText(artist)}, ${count(artist.p)} plays.` }),
+    el("div", { className: "acts" }, [
+      el("button", { type: "button", className: liked ? "btn" : "btn primary", textContent: liked ? "Remove from my artists" : "Add to my artists", onclick: () => setLiked(i, !liked) }),
+      lastfmLink(artist),
+    ]),
+    el("div", { className: "meta", textContent: "Closest on the map" }),
+    el("div", { className: "near" }, nearest(i, 7).map((j) => el("button", { type: "button", className: "btn", textContent: artists[j].n, onclick: () => select(j, true) }))),
+  ]));
+}
+
+function renderGenres() {
+  $("genres").replaceChildren(...model.genres.map((name, g) => el("button", {
+    type: "button", className: "chip", textContent: name, ariaPressed: String(view.genre === g),
+    onclick: () => { view.genre = view.genre === g ? null : g; renderGenres(); view.dirty = true; },
+  })));
+}
+
+function select(i, fly = false) {
+  view.selected = i;
+  renderCard();
+  if (fly && i >= 0 && state.mode === "2d") {
+    animateTo({ cx: artists[i].a[0], cy: artists[i].a[1], zoom: Math.max(view.cam.zoom, 2.4) }, 500);
+  }
+  view.dirty = true;
+}
+
+function animateTo(target, duration) {
+  if (reducedMotion) { Object.assign(view.cam, target); view.dirty = true; return; }
+  view.anim = { from: { ...view.cam }, to: { ...view.cam, ...target }, start: performance.now(), duration };
+  view.dirty = true;
+}
+
+function setMode(mode) {
+  state.mode = mode;
+  $("mode-2d").ariaPressed = String(mode === "2d");
+  $("mode-3d").ariaPressed = String(mode === "3d");
+  canvas.ariaLabel = mode === "2d"
+    ? "Map of artists. Drag to move, scroll to zoom, click a point to select an artist."
+    : "3D map of artists. Drag to rotate, scroll to zoom, click a point to select an artist.";
+  if (mode === "3d") view.cam.yaw = HOME.yaw - 1.1;
+  animateTo({ ...HOME, m: mode === "3d" ? 1 : 0 }, 1100);
+  save();
+}
+
+let width = 0, height = 0, sx, sy, sr;
+function resize() {
+  const ratio = Math.min(devicePixelRatio || 1, 2);
+  width = mapEl.clientWidth;
+  height = mapEl.clientHeight;
+  canvas.width = Math.round(width * ratio);
+  canvas.height = Math.round(height * ratio);
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  view.dirty = true;
+}
+
+function projector() {
+  const { cx, cy, zoom, yaw, pitch, m } = view.cam;
+  const base = Math.min(width, height) * 0.46 * zoom;
+  const cosY = Math.cos(yaw * m), sinY = Math.sin(yaw * m), cosP = Math.cos(pitch * m), sinP = Math.sin(pitch * m);
+  return (a, b) => {
+    const x = a[0] + (b[0] - a[0]) * m, y = a[1] + (b[1] - a[1]) * m, z = b[2] * m;
+    const x1 = x * cosY + z * sinY, z1 = -x * sinY + z * cosY;
+    const y1 = y * cosP - z1 * sinP, z2 = y * sinP + z1 * cosP;
+    const depth = 1 + m * (CAMERA_DISTANCE / (CAMERA_DISTANCE - z2) - 1);
+    return [width / 2 + (x1 * depth - cx) * base, height / 2 + (y1 * depth - cy) * base, depth];
+  };
+}
+
+function haloText(text, x, y, colour) {
+  ctx.lineWidth = 3.5;
+  ctx.strokeStyle = "#10131f";
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = colour;
+  ctx.fillText(text, x, y);
+}
+
+function draw() {
+  const project = projector();
+  const maxListeners = artists[byListeners[0]].l;
+  const grow = Math.min(2.4, Math.max(1, Math.sqrt(view.cam.zoom)));
+  sx ??= new Float32Array(N); sy ??= new Float32Array(N); sr ??= new Float32Array(N);
+  const groups = Array.from({ length: BUCKETS + 1 }, () => []);
+  for (let i = 0; i < N; i++) {
+    const [x, y, depth] = project(artists[i].a, artists[i].b);
+    sx[i] = x; sy[i] = y;
+    sr[i] = (1.1 + 6 * Math.sqrt(artists[i].l / maxListeners)) * grow * depth;
+    const faded = view.genre !== null && artists[i].g !== view.genre;
+    groups[faded ? BUCKETS : bucketOf[i]].push(i);
+  }
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = "#10131f";
+  ctx.fillRect(0, 0, width, height);
+
+  const paint = (members, colour, alpha) => {
+    ctx.fillStyle = colour;
+    ctx.globalAlpha = alpha;
+    ctx.beginPath();
+    for (const i of members) {
+      if (sx[i] < -20 || sx[i] > width + 20 || sy[i] < -20 || sy[i] > height + 20) continue;
+      ctx.moveTo(sx[i] + sr[i], sy[i]);
+      ctx.arc(sx[i], sy[i], sr[i], 0, 6.2832);
+    }
+    ctx.fill();
+  };
+  paint(groups[BUCKETS], RAMP[0], 0.3);
+  for (let b = 0; b < BUCKETS; b++) paint(groups[b], RAMP[b], 0.6 + 0.4 * (b / (BUCKETS - 1)));
+  ctx.globalAlpha = 1;
+
+  ctx.lineWidth = 1.75;
+  ctx.strokeStyle = "#eceaf2";
+  for (const i of likedSet) {
+    ctx.beginPath();
+    ctx.arc(sx[i], sy[i], sr[i] + 3.5, 0, 6.2832);
+    ctx.stroke();
+  }
+  if (view.selected >= 0) {
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#f2b544";
+    ctx.beginPath();
+    ctx.arc(sx[view.selected], sy[view.selected], sr[view.selected] + 7, 0, 6.2832);
+    ctx.stroke();
+  }
+
+  ctx.textBaseline = "middle";
+  ctx.lineJoin = "round";
+  ctx.font = '700 11px "Syne", sans-serif';
+  ctx.textAlign = "center";
+  try { ctx.letterSpacing = "2px"; } catch {}
+  const placed = [];
+  genreAnchors.forEach((anchor, g) => {
+    if (view.genre !== null && view.genre !== g) return;
+    const [x, y] = project(anchor.a, anchor.b), text = model.genres[g].toUpperCase();
+    const half = ctx.measureText(text).width / 2 + 6;
+    placed.push([x - half, y - 11, x + half, y + 11]);
+    ctx.globalAlpha = view.genre === g ? 0.95 : 0.7;
+    haloText(text, x, y, "#9da0b8");
+  });
+  ctx.globalAlpha = 1;
+  try { ctx.letterSpacing = "0px"; } catch {}
+
+  ctx.textAlign = "left";
+  const tryLabel = (i, colour, weight, force) => {
+    if (sx[i] < 0 || sx[i] > width || sy[i] < 0 || sy[i] > height) return false;
+    ctx.font = `${weight} 12px "Schibsted Grotesk", sans-serif`;
+    const text = artists[i].n, w = ctx.measureText(text).width, gap = sr[i] + 5;
+    const boxAt = ([dx, dy]) => [sx[i] + dx - 3, sy[i] + dy - 9, sx[i] + dx + w + 3, sy[i] + dy + 9];
+    const free = (box) => !placed.some((p) => box[0] < p[2] && box[2] > p[0] && box[1] < p[3] && box[3] > p[1]);
+    const spots = [[gap, 0], [-gap - w, 0], [-w / 2, -gap - 7], [-w / 2, gap + 7]];
+    const spot = spots.find((candidate) => free(boxAt(candidate))) ?? (force ? spots[0] : null);
+    if (!spot) return false;
+    placed.push(boxAt(spot));
+    haloText(text, sx[i] + spot[0], sy[i] + spot[1], colour);
+    return true;
+  };
+  const important = new Set();
+  const push = (i) => { if (i >= 0) important.add(i); };
+  push(view.selected); push(view.hover);
+  likedSet.forEach(push);
+  recs.slice(0, LABELLED_RECS).forEach((rec) => push(rec.i));
+  for (const i of important) {
+    const isRec = rankOf[i] >= 0 && !likedSet.has(i) && i !== view.selected;
+    tryLabel(i, isRec ? "#f2b544" : "#eceaf2", 600, i === view.selected || i === view.hover);
+  }
+  let general = 0, tried = 0;
+  for (const i of byListeners) {
+    if (general >= 40 || tried >= 700) break;
+    if (important.has(i) || (view.genre !== null && artists[i].g !== view.genre)) continue;
+    tried++;
+    if (tryLabel(i, "#9da0b8", 400, false)) general++;
+  }
+}
+
+function frame(now) {
+  if (view.anim) {
+    const { from, to, start, duration } = view.anim;
+    const t = Math.min(1, (now - start) / duration), eased = 1 - (1 - t) ** 3;
+    for (const key of Object.keys(to)) view.cam[key] = from[key] + (to[key] - from[key]) * eased;
+    if (t >= 1) view.anim = null;
+    view.dirty = true;
+  }
+  if (view.dirty && width && N) { view.dirty = false; draw(); }
+  requestAnimationFrame(frame);
+}
+
+function pointAt(x, y) {
+  let best = -1, bestDistance = Infinity;
+  for (let i = 0; i < N; i++) {
+    const d = Math.hypot(sx[i] - x, sy[i] - y) - sr[i];
+    if (d < bestDistance) { bestDistance = d; best = i; }
+  }
+  return bestDistance <= 6 ? best : -1;
+}
+
+function showTip(i, x, y) {
+  if (i < 0) { tip.hidden = true; return; }
+  const artist = artists[i];
+  const status = likedSet.has(i) ? "One of your picks" : rankOf[i] >= 0 ? `Number ${rankOf[i] + 1} in your list` : "";
+  tip.replaceChildren(el("b", { textContent: artist.n }), el("span", { textContent: [artist.t.slice(0, 2).join(", ") || model.genres[artist.g], `${count(artist.l)} listeners`, status].filter(Boolean).join(" · ") }));
+  tip.hidden = false;
+  tip.style.left = Math.min(x + 14, width - tip.offsetWidth - 8) + "px";
+  tip.style.top = Math.max(8, y - tip.offsetHeight - 10) + "px";
+}
+
+function zoomBy(factor, x = width / 2, y = height / 2) {
+  const cam = view.cam, base = Math.min(width, height) * 0.46;
+  const next = Math.min(14, Math.max(0.6, cam.zoom * factor));
+  if (state.mode === "2d") {
+    const wx = cam.cx + (x - width / 2) / (base * cam.zoom), wy = cam.cy + (y - height / 2) / (base * cam.zoom);
+    cam.cx = wx - (x - width / 2) / (base * next);
+    cam.cy = wy - (y - height / 2) / (base * next);
+  }
+  cam.zoom = next;
+  view.anim = null;
+  view.dirty = true;
+}
+
+function dragBy(dx, dy) {
+  const cam = view.cam;
+  if (state.mode === "2d") {
+    const base = Math.min(width, height) * 0.46 * cam.zoom;
+    cam.cx -= dx / base;
+    cam.cy -= dy / base;
+  } else {
+    cam.yaw += dx * 0.008;
+    cam.pitch = Math.max(-1.4, Math.min(1.4, cam.pitch - dy * 0.008));
+  }
+  view.anim = null;
+  view.dirty = true;
+}
+
+function bindMap() {
+  const pointers = new Map();
+  let moved = 0, pinch = 0;
+  const local = (e) => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  canvas.addEventListener("pointerdown", (e) => {
+    canvas.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, local(e));
+    moved = 0;
+    canvas.classList.add("dragging");
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    const [x, y] = local(e), previous = pointers.get(e.pointerId);
+    if (!previous) {
+      const hit = pointAt(x, y);
+      if (hit !== view.hover) { view.hover = hit; view.dirty = true; }
+      showTip(hit, x, y);
+      return;
+    }
+    pointers.set(e.pointerId, [x, y]);
+    if (pointers.size === 2) {
+      const [p, q] = [...pointers.values()], distance = Math.hypot(p[0] - q[0], p[1] - q[1]);
+      if (pinch) zoomBy(distance / pinch, (p[0] + q[0]) / 2, (p[1] + q[1]) / 2);
+      pinch = distance;
+      moved = 99;
+      return;
+    }
+    moved += Math.abs(x - previous[0]) + Math.abs(y - previous[1]);
+    if (moved > 4) { tip.hidden = true; dragBy(x - previous[0], y - previous[1]); }
+  });
+  const release = (e) => {
+    if (!pointers.has(e.pointerId)) return;
+    const [x, y] = local(e);
+    pointers.delete(e.pointerId);
+    pinch = 0;
+    canvas.classList.remove("dragging");
+    if (moved <= 4 && e.type === "pointerup") select(pointAt(x, y));
+  };
+  canvas.addEventListener("pointerup", release);
+  canvas.addEventListener("pointercancel", release);
+  canvas.addEventListener("pointerleave", () => { view.hover = -1; tip.hidden = true; view.dirty = true; });
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const [x, y] = local(e);
+    zoomBy(Math.exp(-e.deltaY * 0.0016), x, y);
+  }, { passive: false });
+  canvas.addEventListener("keydown", (e) => {
+    const step = { ArrowLeft: [40, 0], ArrowRight: [-40, 0], ArrowUp: [0, 40], ArrowDown: [0, -40] }[e.key];
+    if (step) { dragBy(...step); e.preventDefault(); }
+    if (e.key === "+" || e.key === "=") zoomBy(1.3);
+    if (e.key === "-") zoomBy(1 / 1.3);
+  });
+  $("zoom-in").onclick = () => zoomBy(1.4);
+  $("zoom-out").onclick = () => zoomBy(1 / 1.4);
+  $("zoom-reset").onclick = () => animateTo({ ...HOME }, 500);
+  $("mode-2d").onclick = () => setMode("2d");
+  $("mode-3d").onclick = () => setMode("3d");
+  new ResizeObserver(resize).observe(mapEl);
+}
+
+function bindPanel() {
+  const input = $("search"), list = $("suggest");
+  let matches = [], active = 0;
+  const close = () => { list.hidden = true; input.ariaExpanded = "false"; };
+  const choose = (i) => { setLiked(i, true); select(i, true); input.value = ""; close(); };
+  const show = () => {
+    const query = fold(input.value);
+    if (!query) return close();
+    const found = byListeners.filter((i) => artists[i].key.includes(query) && (state.example || !likedSet.has(i)));
+    const starts = (i) => artists[i].key.startsWith(query);
+    matches = [...found.filter(starts), ...found.filter((i) => !starts(i))].slice(0, 8);
+    active = 0;
+    list.replaceChildren(...(matches.length ? matches.map((i, position) => el("li", {
+      role: "option", ariaSelected: String(position === active), onmousedown: (e) => { e.preventDefault(); choose(i); },
+    }, [el("span", { textContent: artists[i].n }), el("small", { textContent: `${count(artists[i].l)} listeners` })]))
+      : [el("li", { textContent: "Not on this map. It covers artists popular on Last.fm up to 2011." })]));
+    list.hidden = false;
+    input.ariaExpanded = "true";
+  };
+  input.addEventListener("input", show);
+  input.addEventListener("focus", show);
+  input.addEventListener("blur", close);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") return close();
+    if (list.hidden || !matches.length) return;
+    if (e.key === "Enter") { e.preventDefault(); return choose(matches[active]); }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    active = (active + (e.key === "ArrowDown" ? 1 : matches.length - 1)) % matches.length;
+    [...list.children].forEach((item, position) => { item.ariaSelected = String(position === active); });
+  });
+
+  $("clear").onclick = () => { state.likes = []; state.heard = []; state.example = false; refresh(); };
+  $("obscure").addEventListener("input", (e) => { state.obscure = Number(e.target.value); refresh(); });
+  $("paste-add").onclick = () => {
+    const names = $("paste").value.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean);
+    const found = [], missing = [];
+    for (const name of names) {
+      const key = fold(name), i = byName.get(key) ?? byName.get(key.replace(/^the /, ""));
+      (i === undefined ? missing : found).push(i === undefined ? name : i);
+    }
+    if (found.length && state.example) { state.likes = []; state.example = false; }
+    for (const i of found) if (!state.likes.includes(artists[i].s)) state.likes.push(artists[i].s);
+    $("paste-result").textContent = names.length
+      ? `Added ${found.length} of ${names.length}.` + (missing.length ? ` Not on the map: ${missing.join(", ")}.` : "")
+      : "Paste some artist names first.";
+    if (found.length) refresh();
+  };
+}
+
+function start(saved) {
+  let stored = {};
+  try { stored = JSON.parse(localStorage.getItem(STORE_KEY)) || {}; } catch {}
+  Object.assign(state, stored, saved || {});
+  if (state.example) state.likes = EXAMPLE_PICKS.map((name) => byName.get(fold(name))).filter((i) => i !== undefined).map((i) => artists[i].s);
+  window.claude?.hot?.snapshot?.(() => state);
+
+  $("obscure").value = state.obscure;
+  $("ramp").style.background = `linear-gradient(90deg, ${RAMP.join(",")})`;
+  $("source").textContent = `${count(N)} artists, placed by a matrix factorisation model trained on the top artists of ${count(model.users)} Last.fm listeners (HetRec 2011, so nothing after early 2011). Your picks are scored in your browser as if you were a new listener. Genres come from listeners' own tags.`;
+  bindMap();
+  bindPanel();
+  renderGenres();
+  resize();
+  if (state.mode === "3d") { view.cam.m = 1; setMode("3d"); }
+  refresh();
+  document.fonts?.ready.then(() => { view.dirty = true; });
+  requestAnimationFrame(frame);
+}
+
+addEventListener("claude:export", (e) => {
+  try {
+    e.detail.setRows("#recs", recs.map(({ i, because }, position) => ({
+      Rank: String(position + 1), Artist: artists[i].n, Tags: artists[i].t.join(", "),
+      Listeners: String(artists[i].l), "Closest pick": artists[because].n, Link: `https://www.last.fm/music/${artists[i].s}`,
+    })));
+  } catch {}
+});
+
+Promise.all([fetch("artists.json").then((r) => r.json()), fetch("model.json").then((r) => r.json())])
+  .then(([loadedArtists, loadedModel]) => {
+    artists = loadedArtists;
+    model = loadedModel;
+    prepare();
+    if (window.claude?.hot?.ready) window.claude.hot.ready(start); else start(window.claude?.hot?.data ?? {});
+  })
+  .catch(() => { $("lede").textContent = "The artist data did not load. Reload the page to try again."; });
+</script>
+</body>
+</html>
